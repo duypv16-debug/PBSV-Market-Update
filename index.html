@@ -348,8 +348,8 @@ function renderDraft(language) {
       heading.append(label);
       const approval = element('div', '', 'approval-item');
       approval.append(checkbox, heading);
-      if (item.reviewWarning) story.append(element('p', item.reviewWarning));
-      if (item.pending) story.append(element('small', item.editError || 'Đã chọn · Chờ biên tập Việt–Anh'));
+
+      if (item.pending) story.append(element('small', 'Đã chọn · Chờ biên tập Việt–Anh'));
       story.append(approval, element('p', summary || (language === 'vi'
         ? 'Chờ biên tập: mở bài gốc và bổ sung tóm tắt có dữ kiện.'
         : 'Draft pending a complete summary or English translation.')), refs);
@@ -371,6 +371,12 @@ function renderDraft(language) {
         updateExport();
       });
       actions.append(remove);
+      const note = [item.editError, item.reviewWarning].filter(Boolean).join(' ');
+      if (note) {
+        const annotation = element('details');
+        annotation.append(element('summary', 'Chú thích biên tập'), element('p', note));
+        actions.append(annotation);
+      }
       story.append(actions);
       section.append(story);
     }
@@ -738,6 +744,55 @@ function openNewsEditor(groupIndex, item, position) {
   };
   translate.hidden = position === undefined;
   translate.addEventListener('click', translateFields);
+  if (position !== undefined) {
+    const custom = element('details');
+    custom.append(element('summary', 'Biên tập lại theo prompt'));
+    const prompt = element('textarea');
+    prompt.placeholder = 'Yêu cầu chỉnh sửa';
+    prompt.setAttribute('aria-label', 'Yêu cầu chỉnh sửa');
+    prompt.maxLength = 2000;
+    const apiKey = element('input');
+    apiKey.type = 'password';
+    apiKey.placeholder = 'Nhập lại OpenAI API key';
+    apiKey.setAttribute('aria-label', 'OpenAI API key');
+    apiKey.autocomplete = 'off';
+    const run = element('button', 'Yêu cầu AI chỉnh lại');
+    run.type = 'button';
+    custom.append(prompt, apiKey, run);
+    form.append(custom);
+    run.addEventListener('click', async () => {
+      if (!prompt.value.trim() || !apiKey.value.trim()) {
+        translationStatus.textContent = 'Nhập yêu cầu chỉnh sửa và OpenAI API key.';
+        return;
+      }
+      editorPassword ||= window.prompt('Nhập mật khẩu biên tập PBSV.')?.trim() || '';
+      if (!editorPassword) return;
+      run.disabled = true;
+      const userKey = apiKey.value.trim();
+      apiKey.value = '';
+      translationStatus.textContent = 'Đang biên tập lại…';
+      try {
+        const response = await fetch('/api/bien-tap', {
+          method:'POST', signal:AbortSignal.timeout(50000),
+          headers:{'Content-Type':'application/json', Authorization:'Bearer '+editorPassword, 'X-OpenAI-API-Key':userKey},
+          body:JSON.stringify({url:item.sources[0][1], prompt:prompt.value.trim(),
+            draft:{viTitle:viTitle.value, viSummary:viSummary.value, enTitle:enTitle.value, enSummary:enSummary.value}})
+        });
+        const data = await response.json().catch(() => ({}));
+        if (response.status === 401) editorPassword = '';
+        if (!response.ok || !data.usable) throw Error(data.error || data.reason || 'AI chưa trả bản sửa.');
+        if (!dialog.open) return;
+        for (const [field, value] of [[viTitle,data.viTitle],[viSummary,data.viSummary],[enTitle,data.enTitle],[enSummary,data.enSummary]]) {
+          if (typeof value === 'string' && value.trim()) field.value = value;
+        }
+        translationStatus.textContent = data.reviewWarning || 'Đã điền bản sửa. Kiểm tra rồi bấm Lưu vào cột trái.';
+      } catch (error) {
+        translationStatus.textContent = error.message;
+      } finally {
+        run.disabled = false;
+      }
+    });
+  }
   actions.append(save, translate, cancel);
   form.append(actions);
   form.addEventListener('submit', event => {
