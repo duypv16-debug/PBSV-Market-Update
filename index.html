@@ -348,6 +348,7 @@ function renderDraft(language) {
       heading.append(label);
       const approval = element('div', '', 'approval-item');
       approval.append(checkbox, heading);
+      if (item.reviewWarning) story.append(element('p', item.reviewWarning));
       if (item.pending) story.append(element('small', item.editError || 'Đã chọn · Chờ biên tập Việt–Anh'));
       story.append(approval, element('p', summary || (language === 'vi'
         ? 'Chờ biên tập: mở bài gốc và bổ sung tóm tắt có dữ kiện.'
@@ -630,7 +631,7 @@ editNews.addEventListener('click', async () => {
             throw Error(data.reason || 'Bản biên tập chưa đủ tiêu đề và tóm tắt Việt–Anh.');
           }
           if (confirmedLists.has(groups)) {
-            Object.assign(item, draft, {pending:false, editError:''});
+            Object.assign(item, draft, {pending:false, editError:'', reviewWarning:data.reviewWarning || ''});
             edited++;
           }
         } catch (error) {
