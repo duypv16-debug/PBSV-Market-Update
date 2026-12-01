@@ -563,12 +563,11 @@ async function translateNews(translator, vi, signal) {
 
 function candidateDraft(item) {
   return {
-    vi: [item.title, item.summary],
+    vi: [item.title, ''],
     en: null,
     sources: [[item.source, item.url, displayDate + ' · ' + vnTime.format(item.published)]],
     fromFeed: true,
-    pending: true,
-    rss: item.description || item.summary
+    pending: true
   };
 }
 
@@ -621,7 +620,7 @@ editNews.addEventListener('click', async () => {
           const response = await fetch('/api/bien-tap', {
             method:'POST', signal:AbortSignal.timeout(50000),
             headers:{'Content-Type':'application/json',Authorization:'Bearer '+password},
-            body:JSON.stringify({url:item.sources[0][1],rss:item.rss || item.vi[1]})
+            body:JSON.stringify({url:item.sources[0][1]})
           });
           const data = await response.json().catch(() => ({}));
           if (response.status === 401) editorPassword = '';
@@ -631,8 +630,8 @@ editNews.addEventListener('click', async () => {
             throw Error(data.reason || 'Bản biên tập chưa đủ tiêu đề và tóm tắt Việt–Anh.');
           }
           if (confirmedLists.has(groups)) {
-            const vi = [draft.vi[0] || item.vi[0], draft.vi[1] || item.vi[1]];
-            const en = [draft.en[0] || item.en?.[0] || '', draft.en[1] || item.en?.[1] || ''];
+            const vi = [draft.vi[0] || item.vi[0], draft.vi[1] || ''];
+            const en = [draft.en[0] || '', draft.en[1] || ''];
             const ready = readyForExport({vi, en});
             Object.assign(item, {vi, en, pending:!ready, editError:'',
               reviewWarning:data.reviewWarning || (ready ? '' : 'Đã giữ nội dung AI trả về. Bổ sung phần Việt–Anh còn thiếu trước khi xuất.')});
