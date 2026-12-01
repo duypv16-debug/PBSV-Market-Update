@@ -534,7 +534,7 @@ const workflowStatus = document.querySelector('#workflow-status');
 
 function readyForExport(item) {
   return !item.pending && [item.vi, item.en].every(copy =>
-    copy?.[0]?.trim() && !hasEllipsis(copy[0]) && completeSummary(copy[1]));
+    copy?.[0]?.trim() && copy?.[1]?.trim());
 }
 
 function changeSelection() {
@@ -627,12 +627,16 @@ editNews.addEventListener('click', async () => {
           if (response.status === 401) editorPassword = '';
           if (!response.ok) throw Error(data.error || 'API trả HTTP '+response.status+'.');
           const draft = {vi:[data.viTitle,data.viSummary], en:[data.enTitle,data.enSummary]};
-          if (!data.usable || !readyForExport(draft)) {
+          if (!draft.vi.some(Boolean) && !draft.en.some(Boolean)) {
             throw Error(data.reason || 'Bản biên tập chưa đủ tiêu đề và tóm tắt Việt–Anh.');
           }
           if (confirmedLists.has(groups)) {
-            Object.assign(item, draft, {pending:false, editError:'', reviewWarning:data.reviewWarning || ''});
-            edited++;
+            const vi = [draft.vi[0] || item.vi[0], draft.vi[1] || item.vi[1]];
+            const en = [draft.en[0] || item.en?.[0] || '', draft.en[1] || item.en?.[1] || ''];
+            const ready = readyForExport({vi, en});
+            Object.assign(item, {vi, en, pending:!ready, editError:'',
+              reviewWarning:data.reviewWarning || (ready ? '' : 'Đã giữ nội dung AI trả về. Bổ sung phần Việt–Anh còn thiếu trước khi xuất.')});
+            if (ready) edited++;
           }
         } catch (error) {
           item.editError = error.message;
@@ -741,11 +745,7 @@ function openNewsEditor(groupIndex, item, position) {
     event.preventDefault();
     const vi = [viTitle.value.trim(), viSummary.value.trim()];
     const en = [enTitle.value.trim(), enSummary.value.trim()];
-    if (!vi[0] || hasEllipsis(vi[0]) || hasEllipsis(en[0]) || (vi[1] && !completeSummary(vi[1])) ||
-        (en[1] && !completeSummary(en[1]))) {
-      translationStatus.textContent = 'Tóm tắt phải kết thúc bằng một câu hoàn chỉnh. Hãy bỏ dấu ba chấm và bổ sung phần còn thiếu từ bài gốc.';
-      return;
-    }
+    if (!vi[0]) return;
     const index = position ?? Number(slot.value);
     const english = en.every(Boolean) ? en : null;
     group[index] = {...item, vi, en:english, fromFeed:true,
@@ -979,9 +979,7 @@ async function createPowerPoint(buffer, chosen, date, groups, titles) {
       .map(item => {
         const copy = item[layout.lang];
         if (!copy) throw new Error('Cần bổ sung bản tiếng Anh cho tin “' + item.vi[0] + '”.');
-        if (!completeSummary(copy[1]) || hasEllipsis(copy[0])) {
-          throw new Error('Tin “' + item.vi[0] + '” có nội dung bị cắt hoặc thiếu dấu kết câu.');
-        }
+
         return copy;
       }));
     pages.push({layout, slide, macro, company});
