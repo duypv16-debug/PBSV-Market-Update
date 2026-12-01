@@ -100,10 +100,15 @@ dialog.news-editor {width:min(560px, 90vw); border:1px solid #ddd; border-radius
         <h3 id="export-heading">Xuất PowerPoint</h3>
         <p>Đánh dấu các tin đã duyệt, chọn file mẫu PBSV hai slide Việt–Anh rồi tải bản đã điền.</p>
         <div class="export-actions">
-          <button id="approve-all" type="button">Chọn tất cả tin</button>
+          <button id="approve-all" type="button">Duyệt tất cả tin đã biên tập</button>
           <input id="pptx-file" type="file" accept=".pptx" aria-label="File mẫu PowerPoint PBSV">
-          <button id="export-pptx" type="button" disabled>Tải PowerPoint</button>
+          <button id="export-pptx" type="button" disabled>Patch và tải PowerPoint</button>
         </div>
+        <div class="news-actions">
+          <button id="confirm-news" type="button" disabled>Xác nhận danh sách</button>
+          <button id="edit-news" type="button" disabled>Biên tập bằng AI</button>
+        </div>
+        <p id="workflow-status" role="status"></p>
         <p id="export-status" role="status">Đã duyệt 0 tin.</p>
       </div>
     </div>
@@ -319,7 +324,7 @@ function renderDraft(language) {
       ? 'Chọn tin từ cột thu thập tự động.' : 'Choose an article from the news feed.'));
     for (const [position, item] of group.entries()) {
       const [title, summary] = item[language] || [item.vi[0], ''];
-      const needsSummary = !completeSummary(item.vi[1]);
+      const needsSummary = !confirmedLists.has(preview.groups) || !readyForExport(item);
       const story = element('article', '', 'story');
       const refs = element('div', '', 'sources');
       refs.append(...item.sources.map(([name, url, date]) => sourceLink(name + ' · ' + date, url)));
@@ -341,6 +346,7 @@ function renderDraft(language) {
       heading.append(label);
       const approval = element('div', '', 'approval-item');
       approval.append(checkbox, heading);
+      if (item.pending) story.append(element('small', item.editError || 'Đã chọn · Chờ biên tập Việt–Anh'));
       story.append(approval, element('p', summary || (language === 'vi'
         ? 'Chờ biên tập: mở bài gốc và bổ sung tóm tắt có dữ kiện.'
         : 'Draft pending a complete summary or English translation.')), refs);
@@ -356,13 +362,8 @@ function renderDraft(language) {
       remove.setAttribute('aria-label', 'Xóa tin ' + title);
       remove.addEventListener('click', () => {
         for (const [, url] of item.sources) excluded.add(url);
-        for (let next = position + 1; next < group.length; next++) {
-          const moved = index + '-' + (next - 1);
-          if (approvals.has(index + '-' + next)) approvals.add(moved);
-          else approvals.delete(moved);
-        }
-        approvals.delete(index + '-' + (group.length - 1));
         group.splice(position, 1);
+        changeSelection();
         renderDraft(currentLanguage);
         updateExport();
       });
@@ -402,7 +403,7 @@ function classifyArticle(title, description) {
   }
   if (/\b(ubcknn|uy ban chung khoan|so giao dich chung khoan|room ngoai|so huu nuoc ngoai|chinh sach tien te)\b/u.test(name)) return macro;
 
-  const tickerInTitle = title.match(/\b[A-Z][A-Z0-9]{2}\b/gu)?.find(code => VN100.has(code));
+  const tickerInTitle = title.replace(/\bTP\.?\s*HCM\b/giu, '').match(/\b[A-Z][A-Z0-9]{2}\b/gu)?.find(code => VN100.has(code));
   const alias = Object.keys(COMPANY_ALIASES).find(candidate => (' ' + name + ' ').includes(' ' + candidate + ' '));
   const ticker = alias ? COMPANY_ALIASES[alias] : tickerInTitle;
   if (ticker) return VN100.has(ticker) ? {group:'company', ticker} : null;
@@ -522,7 +523,22 @@ function uniqueArticles(articles) {
 }
 
 const autoPick = document.querySelector('#auto-pick');
-const newsLimits = [4, 6];
+const newsLimits = [4, 5];
+const confirmedLists = new WeakSet();
+const confirmNews = document.querySelector('#confirm-news');
+const editNews = document.querySelector('#edit-news');
+const workflowStatus = document.querySelector('#workflow-status');
+
+function readyForExport(item) {
+  return !item.pending && [item.vi, item.en].every(copy =>
+    copy?.[0]?.trim() && !hasEllipsis(copy[0]) && completeSummary(copy[1]));
+}
+
+function changeSelection() {
+  confirmedLists.delete(preview.groups);
+  approvals.clear();
+  workflowStatus.textContent = 'Danh sách đã thay đổi. Xác nhận lại trước khi biên tập.';
+}
 
 async function withTranslator(run, signal) {
   if (!globalThis.Translator) throw new Error('Trình duyệt chưa hỗ trợ dịch tự động.');
@@ -547,91 +563,93 @@ function candidateDraft(item) {
     vi: [item.title, item.summary],
     en: null,
     sources: [[item.source, item.url, displayDate + ' · ' + vnTime.format(item.published)]],
-    fromFeed: true
+    fromFeed: true,
+    pending: true,
+    rss: item.description || item.summary
   };
 }
 
 let editorPassword = '';
 let collecting = false;
-autoPick.addEventListener('click', async () => {
-  if (collecting) return;
-  const selectedDate = reportDate;
+
+autoPick.addEventListener('click', () => {
   const groups = preview.groups;
   const existing = new Set([...excluded, ...groups.flat().flatMap(item => item.sources.map(source => source[1]))]);
-  const queues = groups.map((group, index) => {
+  let added = 0;
+  groups.forEach((group, index) => {
     const type = index === 0 ? 'macro' : 'company';
-    if (group.length >= newsLimits[index]) return [];
-    return candidates.filter(item => item.group === type && !existing.has(item.url))
+    const articles = candidates.filter(item => item.group === type && !existing.has(item.url))
       .sort((a, b) => Number(Boolean(b.summary)) - Number(Boolean(a.summary)))
-      .slice(0, newsLimits[index] + 4);
+      .slice(0, Math.max(0, newsLimits[index] - group.length));
+    group.push(...articles.map(candidateDraft));
+    added += articles.length;
   });
-  if (!queues.some(queue => queue.length)) {
-    exportStatus.textContent = 'Không còn tin phù hợp hoặc bản nháp đã đủ tin.';
-    return;
-  }
+  if (added) changeSelection();
+  renderDraft(currentLanguage);
+  updateExport();
+  workflowStatus.textContent = added ? 'Đã chọn '+added+' tin. Kiểm tra danh sách rồi xác nhận.'
+    : 'Hai nhóm đã đủ tin hoặc không còn ứng viên phù hợp.';
+});
+
+confirmNews.addEventListener('click', () => {
+  confirmedLists.add(preview.groups);
+  renderDraft(currentLanguage);
+  updateExport();
+  workflowStatus.textContent = 'Đã xác nhận danh sách. Có thể biên tập các tin đang chờ.';
+});
+
+editNews.addEventListener('click', async () => {
+  const groups = preview.groups;
+  if (collecting || !confirmedLists.has(groups)) return;
+  const queued = groups.flat().filter(item => item.pending && item.fromFeed);
+  if (!queued.length) return;
   editorPassword ||= window.prompt('Nhập mật khẩu biên tập PBSV.')?.trim() || '';
   if (!editorPassword) return;
   collecting = true;
-  autoPick.disabled = true;
-  const reasons = new Map();
-  let added = 0;
-  let rssCount = 0;
-  exportStatus.textContent = 'Đang đọc nguồn và biên tập Việt–Anh…';
+  updateExport();
+  const password = editorPassword;
+  let completed = 0;
+  let edited = 0;
+  workflowStatus.textContent = 'Đang biên tập 0/'+queued.length+' tin…';
   try {
-    while (reportDate === selectedDate) {
-      const batch = queues.flatMap((queue, index) =>
-        queue.splice(0, Math.min(2, Math.max(0, newsLimits[index] - groups[index].length)))
-          .map(item => ({item, index})));
-      if (!batch.length) break;
-      const results = await Promise.all(batch.map(async ({item, index}) => {
-        const response = await fetch('/api/bien-tap', {
-          method:'POST', signal:AbortSignal.timeout(50000),
-          headers:{'Content-Type':'application/json',Authorization:'Bearer '+editorPassword},
-          body:JSON.stringify({url:item.url,rss:item.description || item.summary})
-        });
-        const data = await response.json().catch(() => ({}));
-        if (response.status === 401) editorPassword = '';
-        if (!response.ok) throw Error(data.error || 'API trả HTTP '+response.status+'.');
-        return {item,index,data};
+    for (let offset = 0; offset < queued.length && confirmedLists.has(groups); offset += 3) {
+      await Promise.all(queued.slice(offset, offset + 3).map(async item => {
+        try {
+          const response = await fetch('/api/bien-tap', {
+            method:'POST', signal:AbortSignal.timeout(50000),
+            headers:{'Content-Type':'application/json',Authorization:'Bearer '+password},
+            body:JSON.stringify({url:item.sources[0][1],rss:item.rss || item.vi[1]})
+          });
+          const data = await response.json().catch(() => ({}));
+          if (response.status === 401) editorPassword = '';
+          if (!response.ok) throw Error(data.error || 'API trả HTTP '+response.status+'.');
+          const draft = {vi:[data.viTitle,data.viSummary], en:[data.enTitle,data.enSummary]};
+          if (!data.usable || !readyForExport(draft)) {
+            throw Error(data.reason || 'Bản biên tập chưa đủ tiêu đề và tóm tắt Việt–Anh.');
+          }
+          if (confirmedLists.has(groups)) {
+            Object.assign(item, draft, {pending:false, editError:''});
+            edited++;
+          }
+        } catch (error) {
+          item.editError = error.message;
+        } finally {
+          completed++;
+        }
       }));
-      if (reportDate !== selectedDate) break;
-      for (const {item,index,data} of results) {
-        if (!data.usable || !data.viTitle || !data.enTitle ||
-            hasEllipsis(data.viTitle) || hasEllipsis(data.enTitle) ||
-            !completeSummary(data.viSummary) || !completeSummary(data.enSummary)) {
-          reasons.set(item.url, data.reason || 'Bản biên tập chưa đủ câu hoàn chỉnh.');
-          continue;
-        }
-        if (groups[index].length >= newsLimits[index] || excluded.has(item.url) ||
-            groups[index].some(story => story.sources.some(source => source[1] === item.url))) continue;
-        groups[index].push({...candidateDraft(item),
-          vi:[data.viTitle,data.viSummary], en:[data.enTitle,data.enSummary]});
-        added++;
-        if (data.sourceMode === 'rss') rssCount++;
+      if (preview.groups === groups) {
+        renderDraft(currentLanguage);
+        workflowStatus.textContent = 'Đang biên tập '+completed+'/'+queued.length+' tin…';
       }
-      renderDraft(currentLanguage);
-      updateExport();
-      exportStatus.textContent = 'Đang xử lý · Đã biên tập '+added+' tin.';
+      if (!editorPassword) break;
     }
-    if (reportDate === selectedDate) {
-      exportStatus.textContent = 'Đã biên tập '+added+' tin Việt–Anh, trong đó '+rssCount+' tin dùng dữ liệu RSS. Bỏ qua '+reasons.size+' tin.';
-      if (reasons.size) {
-        const detail = element('details');
-        detail.append(element('summary','Xem lý do từng tin'));
-        for (const [url, reason] of reasons) {
-          const row = element('p');
-          row.append(sourceLink(candidates.find(item=>item.url===url)?.title || url,url),
-            document.createTextNode(' · '+reason));
-          detail.append(row);
-        }
-        exportStatus.append(detail);
-      }
-    }
-  } catch (error) {
-    if (reportDate === selectedDate) exportStatus.textContent = 'Đã thêm '+added+' tin. '+error.message;
   } finally {
     collecting = false;
-    autoPick.disabled = !candidates.length;
+    updateExport();
+    if (preview.groups === groups && confirmedLists.has(groups)) {
+      workflowStatus.textContent = 'Đã biên tập '+edited+'/'+queued.length+' tin. Xem lý do bên dưới các tin còn chờ.';
+      renderDraft(currentLanguage);
+    }
   }
 });
 
@@ -712,6 +730,7 @@ function openNewsEditor(groupIndex, item, position) {
       translate.disabled = false;
     }
   };
+  translate.hidden = position === undefined;
   translate.addEventListener('click', translateFields);
   actions.append(save, translate, cancel);
   form.append(actions);
@@ -725,7 +744,10 @@ function openNewsEditor(groupIndex, item, position) {
       return;
     }
     const index = position ?? Number(slot.value);
-    group[index] = {...item, vi, en: en.every(Boolean) ? en : null, fromFeed: true};
+    const english = en.every(Boolean) ? en : null;
+    group[index] = {...item, vi, en:english, fromFeed:true,
+      pending: position === undefined || !readyForExport({vi, en:english}), editError:''};
+    if (position === undefined) changeSelection();
     approvals.delete(groupIndex + '-' + index);
     dialog.close();
     renderDraft(currentLanguage);
@@ -735,7 +757,6 @@ function openNewsEditor(groupIndex, item, position) {
   dialog.addEventListener('close', () => dialog.remove(), {once:true});
   document.body.append(dialog);
   dialog.showModal();
-  if (position === undefined && !item.en && item.vi[1]) translateFields();
 }
 
 function renderCandidates() {
@@ -797,7 +818,10 @@ const slideNS = 'http://schemas.openxmlformats.org/presentationml/2006/main';
 const textNS = 'http://schemas.openxmlformats.org/drawingml/2006/main';
 
 function updateExport() {
-  exportButton.disabled = !approvals.size || !pptxFile.files.length;
+  const confirmed = confirmedLists.has(preview.groups);
+  confirmNews.disabled = collecting || confirmed || !preview.groups.some(group => group.length);
+  editNews.disabled = collecting || !confirmed || !preview.groups.flat().some(item => item.pending && item.fromFeed);
+  exportButton.disabled = collecting || !confirmed || !approvals.size || !pptxFile.files.length;
   exportStatus.textContent = 'Đã duyệt ' + approvals.size + '/' +
     preview.groups.reduce((sum, group) => sum + group.length, 0) + ' tin.';
 }
@@ -976,7 +1000,7 @@ async function createPowerPoint(buffer, chosen, date, groups, titles) {
 document.querySelector('#approve-all').addEventListener('click', () => {
   for (const [index, group] of preview.groups.entries()) {
     group.forEach((item, position) => {
-      if (completeSummary(item.vi[1])) approvals.add(index + '-' + position);
+      if (confirmedLists.has(preview.groups) && readyForExport(item)) approvals.add(index + '-' + position);
     });
   }
   renderDraft(currentLanguage);
@@ -986,7 +1010,7 @@ pptxFile.addEventListener('change', updateExport);
 exportButton.addEventListener('click', async () => {
   const file = pptxFile.files[0];
   const chosen = new Set(approvals);
-  if (!file || !chosen.size) return;
+  if (collecting || !confirmedLists.has(preview.groups) || !file || !chosen.size) return;
   const date = reportDate;
   const groups = preview.groups.map(group => group.slice());
   const titles = {vi:bulletinTitle('vi'), en:bulletinTitle('en')};
@@ -1009,7 +1033,7 @@ exportButton.addEventListener('click', async () => {
     exportStatus.textContent = 'Chưa xuất được PowerPoint. ' + error.message;
   } finally {
     datePicker.disabled = false;
-    exportButton.disabled = !approvals.size || !pptxFile.files.length;
+    exportButton.disabled = collecting || !confirmedLists.has(preview.groups) || !approvals.size || !pptxFile.files.length;
   }
 });
 
@@ -1023,6 +1047,7 @@ for (let offset = 0; offset < 10; offset++) {
 
 function showSelectedDate() {
   useReportDate(datePicker.value);
+  workflowStatus.textContent = confirmedLists.has(preview.groups) ? 'Danh sách đã xác nhận.' : '';
   candidates = [];
   autoPick.disabled = true;
   diagnostics.replaceChildren();
