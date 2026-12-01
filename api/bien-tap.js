@@ -33,8 +33,16 @@ async function readArticle(url) {
       html += decoder.decode(chunk,{stream:true});
     }
     const $ = load(html + decoder.decode());
+    for (const node of $('script[type="application/ld+json"]').toArray()) {
+      let data;
+      try { data = JSON.parse($(node).text()); } catch { continue; }
+      const entries = Array.isArray(data) ? data : [data];
+      const article = entries.flatMap(item => [item, ...(Array.isArray(item?.['@graph']) ? item['@graph'] : [])])
+        .find(item => typeof item?.articleBody === 'string' && clean(item.articleBody).length >= 100);
+      if (article) return clean(article.articleBody);
+    }
     $('script,style,nav,footer,aside,figure,.related-news,.box-related,.related-article,.article-related,.recommendations,.ads,[class*="related"],[class*="recommend"]').remove();
-    for (const selector of ['[itemprop="articleBody"]','.article__body','.article-body','.article__content','.article-content','.edittor-content','.detail-content','.maincontent','#main-detail','article']) {
+    for (const selector of ['[itemprop="articleBody"]','.article__body','.article-body','.article__content','.article-content','.edittor-content','.editor-content','.detail__content','.detail-content','#abody','.article__body-content','.maincontent','#main-detail','article']) {
       const paragraphs = $(selector).find('p').map((_,p)=>clean($(p).text())).get().filter(p=>p.length>=35);
       const body = [...new Set(paragraphs)].join('\n');
       if (body.length >= 100) return body;
@@ -49,8 +57,10 @@ module.exports = async function edit(req,res) {
   if (req.method !== 'POST') return res.status(405).json({error:'Cần gửi POST.'});
   const {OPENAI_API_KEY,PBSV_EDITOR_PASSWORD} = process.env;
   const customPrompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim().slice(0, 2000) : '';
-  const suppliedKey = req.headers['x-openai-api-key'];
-  if (customPrompt && (typeof suppliedKey !== 'string' || !/^sk-[A-Za-z0-9_-]{12,512}$/u.test(suppliedKey))) {
+  const rawKey = req.headers['x-openai-api-key'];
+  const suppliedKey = typeof rawKey === 'string'
+    ? rawKey.trim().replace(/^Bearer\s+/iu, '').replace(/^["']|["']$/gu, '').trim() : '';
+  if (customPrompt && (!/^sk-[!-~]{1,2048}$/u.test(suppliedKey))) {
     return res.status(400).json({error:'Nhập API key OpenAI hợp lệ để biên tập theo prompt.'});
   }
   const missing = ['PBSV_EDITOR_PASSWORD', ...(!customPrompt ? ['OPENAI_API_KEY'] : [])].filter(name=>!process.env[name]);
@@ -62,8 +72,10 @@ module.exports = async function edit(req,res) {
   try { url = sourceURL(req.body?.url); } catch {
     return res.status(400).json({error:'Link nằm ngoài các nguồn RSS được hỗ trợ.'});
   }
-  const source = await readArticle(url).catch(()=> '');
-  if (!source) return res.status(200).json({usable:false,reason:'Không đọc được nội dung bài gốc. Mở link nguồn để kiểm tra.'});
+  const pasted = customPrompt && typeof req.body?.articleText === 'string'
+    ? clean(req.body.articleText.slice(0, 30000)) : '';
+  const source = pasted || await readArticle(url).catch(()=> '');
+  if (!source) return res.status(200).json({usable:false,reason:'Không đọc được nội dung bài gốc từ máy chủ. Mở bài và dán nội dung vào ô Nội dung bài gốc.'});
   try {
     const response = await fetch('https://api.openai.com/v1/responses',{
       method:'POST',signal:AbortSignal.timeout(30000),
@@ -85,7 +97,12 @@ module.exports = async function edit(req,res) {
         }}}
       })
     });
-    if (!response.ok) return res.status(502).json({error:'OpenAI trả HTTP '+response.status+'.'});
+    if (!response.ok) {
+      const reason = response.status === 401 ? 'OpenAI từ chối API key.' :
+        response.status === 429 ? 'OpenAI báo hết hạn mức hoặc quá nhiều yêu cầu (429).' :
+        'OpenAI trả HTTP '+response.status+'.';
+      return res.status(502).json({error:reason});
+    }
     const payload = await response.json();
     const output = payload.output?.flatMap(item=>item.content||[]).find(item=>item.type==='output_text')?.text;
     if (!output) return res.status(200).json({usable:false,reason:'OpenAI không trả nội dung biên tập.'});
@@ -96,7 +113,7 @@ module.exports = async function edit(req,res) {
     if (!Object.values(content).some(Boolean)) {
       return res.status(200).json({usable:false,reason:'AI không tạo được nội dung từ bài đã chọn.'});
     }
-    return res.status(200).json({...content,usable:true,sourceMode:'article',
+    return res.status(200).json({...content,usable:true,sourceMode:pasted ? 'pasted' : 'article',
       reviewWarning:draft.usable ? '' : 'AI trả bản nháp cần đối chiếu với bài gốc trước khi duyệt.'});
   } catch {
     return res.status(502).json({error:'Chưa nhận được bản biên tập từ OpenAI.'});
