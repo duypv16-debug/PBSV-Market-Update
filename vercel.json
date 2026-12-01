@@ -1,0 +1,7 @@
+{
+  "functions": {
+    "api/bien-tap.js": {
+      "maxDuration": 60
+    }
+  }
+}
