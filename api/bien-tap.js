@@ -92,11 +92,14 @@ module.exports = async function edit(req,res) {
     if (!output) return res.status(200).json({usable:false,reason:'OpenAI không trả nội dung biên tập.'});
     const draft = JSON.parse(output);
     if (!draft.usable) return res.status(200).json({usable:false,reason:'Nguồn '+(article?'bài gốc':'RSS')+' thiếu dữ kiện phù hợp.'});
-    if (!keys.every(key=>typeof draft[key]==='string' && draft[key].trim()) ||
-        !sources.some(part => evidenceText(part).includes(evidenceText(draft.evidence)))) {
-      return res.status(200).json({usable:false,reason:'Trích dẫn dữ kiện chưa khớp với nguồn.'});
+    if (!keys.slice(0, 4).every(key => typeof draft[key] === 'string' && draft[key].trim())) {
+      return res.status(200).json({usable:false,reason:'Thiếu tiêu đề hoặc tóm tắt Việt–Anh.'});
     }
-    return res.status(200).json({...draft,sourceMode:article && evidenceText(article).includes(evidenceText(draft.evidence))?'article':'rss'});
+    const evidence = typeof draft.evidence === 'string' ? evidenceText(draft.evidence) : '';
+    const matches = part => Boolean(evidence && part && evidenceText(part).includes(evidence));
+    const sourceMode = matches(article) ? 'article' : matches(rss) ? 'rss' : null;
+    return res.status(200).json({...draft,sourceMode,reviewWarning:sourceMode ? '' :
+      'Dẫn chứng AI chưa khớp nguyên văn. Đối chiếu số liệu với link nguồn trước khi duyệt.'});
   } catch {
     return res.status(502).json({error:'Chưa nhận được bản biên tập từ OpenAI.'});
   }
