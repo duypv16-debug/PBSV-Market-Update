@@ -82,7 +82,7 @@ dialog.news-editor {width:min(560px, 90vw); border:1px solid #ddd; border-radius
 </div>
 <header class="wrap hero">
   <h1>Điểm tin thị trường</h1>
-  <p>Bản xem trước nội dung cho hai slide Việt–Anh.</p>
+  <p>1. Nhặt tin → 2. Xác nhận → 3. Biên tập AI → 4. Duyệt → 5. Tải PowerPoint</p>
 </header>
 <main class="wrap layout">
   <section class="panel" aria-labelledby="draft-heading">
@@ -94,22 +94,24 @@ dialog.news-editor {width:min(560px, 90vw); border:1px solid #ddd; border-radius
       </div>
     </div>
     <div class="draft">
+      <div class="news-actions">
+        <button id="confirm-news" type="button" disabled>2. Xác nhận danh sách</button>
+        <button id="edit-news" type="button" disabled>3. Biên tập bằng AI</button>
+      </div>
+      <p id="workflow-status" role="status">Bắt đầu với nút 1 ở cột RSS.</p>
       <p id="slide-title" class="slide-title"></p>
       <div id="draft-content"></div>
       <div class="export" aria-labelledby="export-heading">
-        <h3 id="export-heading">Xuất PowerPoint</h3>
-        <p>Đánh dấu các tin đã duyệt, chọn file mẫu PBSV hai slide Việt–Anh rồi tải bản đã điền.</p>
-        <div class="export-actions">
-          <button id="approve-all" type="button">Duyệt tất cả tin đã biên tập</button>
-          <input id="pptx-file" type="file" accept=".pptx" aria-label="File mẫu PowerPoint PBSV">
-          <button id="export-pptx" type="button" disabled>Patch và tải PowerPoint</button>
-        </div>
-        <div class="news-actions">
-          <button id="confirm-news" type="button" disabled>Xác nhận danh sách</button>
-          <button id="edit-news" type="button" disabled>Biên tập bằng AI</button>
-        </div>
-        <p id="workflow-status" role="status"></p>
+        <h3 id="export-heading">4. Duyệt tin để xuất</h3>
+        <p>Tick từng tin muốn đưa lên slide hoặc duyệt tất cả tin đã có bản Việt–Anh.</p>
+        <button id="approve-all" type="button" disabled>4. Duyệt tất cả tin đã biên tập</button>
         <p id="export-status" role="status">Đã duyệt 0 tin.</p>
+        <h3>5. Xuất PowerPoint</h3>
+        <p>Chọn file mẫu PBSV có hai slide Việt–Anh, rồi bấm tải bản đã điền.</p>
+        <div class="export-actions">
+          <input id="pptx-file" type="file" accept=".pptx" aria-label="Bước 5: Chọn file mẫu PowerPoint PBSV">
+          <button id="export-pptx" type="button" disabled>5. Điền và tải PowerPoint</button>
+        </div>
       </div>
     </div>
   </section>
@@ -117,8 +119,8 @@ dialog.news-editor {width:min(560px, 90vw); border:1px solid #ddd; border-radius
   <aside class="panel feed" aria-labelledby="feed-heading">
     <div class="feed-top">
       <h2 id="feed-heading">Tin thu thập tự động</h2>
-      <button id="auto-pick" type="button" disabled>Tự nhặt tin</button>
-      <button id="reload" type="button">Quét lại</button>
+      <button id="auto-pick" type="button" disabled>1. Tự nhặt tin từ RSS</button>
+      <button id="reload" type="button">Làm mới RSS</button>
     </div>
     <p id="feed-status" role="status">Đang tải RSS…</p>
     <select id="feed-filter" aria-label="Lọc tin thu thập">
@@ -771,7 +773,7 @@ function renderCandidates() {
     const details = element('small', [item.ticker, item.source, displayDate].filter(Boolean).join(' · ') + ' · ');
     details.append(stamp);
     row.append(details);
-    const replace = element('button', 'Đưa vào bản nháp');
+    const replace = element('button', 'Thêm hoặc thay tin đã chọn');
     replace.type = 'button';
     replace.addEventListener('click', () => {
       openNewsEditor(item.group === 'company' ? 1 : 0, candidateDraft(item));
@@ -821,6 +823,7 @@ function updateExport() {
   const confirmed = confirmedLists.has(preview.groups);
   confirmNews.disabled = collecting || confirmed || !preview.groups.some(group => group.length);
   editNews.disabled = collecting || !confirmed || !preview.groups.flat().some(item => item.pending && item.fromFeed);
+  document.querySelector('#approve-all').disabled = collecting || !confirmed || !preview.groups.flat().some(readyForExport);
   exportButton.disabled = collecting || !confirmed || !approvals.size || !pptxFile.files.length;
   exportStatus.textContent = 'Đã duyệt ' + approvals.size + '/' +
     preview.groups.reduce((sum, group) => sum + group.length, 0) + ' tin.';
@@ -1047,7 +1050,7 @@ for (let offset = 0; offset < 10; offset++) {
 
 function showSelectedDate() {
   useReportDate(datePicker.value);
-  workflowStatus.textContent = confirmedLists.has(preview.groups) ? 'Danh sách đã xác nhận.' : '';
+  workflowStatus.textContent = confirmedLists.has(preview.groups) ? 'Danh sách đã xác nhận.' : 'Bắt đầu với nút 1 ở cột RSS.';
   candidates = [];
   autoPick.disabled = true;
   diagnostics.replaceChildren();
