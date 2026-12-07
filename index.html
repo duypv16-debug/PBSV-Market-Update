@@ -994,27 +994,30 @@ function fitNewsToSlides(pages) {
       headingOffset: originalCompanyY - originalHeadingY,
       bottom: originalCompanyY + Number(companyBox.extent.getAttribute('cy'))};
   });
-  for (const fontSize of [12, 11, 10]) {
+  const minimumFontSize = 10;
+  for (const fontSize of [12, 11, minimumFontSize]) {
     const placements = layouts.map(page => {
       const height = (items, box) => estimateNewsHeight(context, items,
         Number(box.extent.getAttribute('cx')) / emuPerPoint, fontSize) * emuPerPoint;
       const macroHeight = height(page.macro, page.macroBox);
       const headingY = page.top + macroHeight + (page.macro.length ? 12 : 0) * emuPerPoint;
       const companyY = headingY + page.headingOffset;
-      const fits = companyY + height(page.company, page.companyBox) <= page.bottom;
+      const companyHeight = Math.max(height(page.company, page.companyBox), emuPerPoint);
+      const fits = companyY + companyHeight <= page.bottom;
       return {page, macroHeight, headingY, companyY, fits};
     });
-    if (placements.every(placement => placement.fits)) {
-      for (const {page, macroHeight, headingY, companyY} of placements) {
-        page.heading.position.setAttribute('y', String(headingY));
-        page.macroBox.extent.setAttribute('cy', String(Math.max(macroHeight, emuPerPoint)));
-        page.companyBox.position.setAttribute('y', String(companyY));
-        page.companyBox.extent.setAttribute('cy', String(page.bottom - companyY));
-      }
-      return fontSize;
+    const overflows = placements.some(placement => !placement.fits);
+    if (overflows && fontSize > minimumFontSize) continue;
+
+    for (const {page, macroHeight, headingY, companyY, fits} of placements) {
+      if (!fits) continue; // Keep the template positions on slides that need manual adjustment.
+      page.heading.position.setAttribute('y', String(headingY));
+      page.macroBox.extent.setAttribute('cy', String(Math.max(macroHeight, emuPerPoint)));
+      page.companyBox.position.setAttribute('y', String(companyY));
+      page.companyBox.extent.setAttribute('cy', String(page.bottom - companyY));
     }
+    return {fontSize, overflows};
   }
-  throw new Error('Tin đã duyệt vượt sức chứa của mẫu. Hãy bỏ chọn một tin hoặc rút gọn phần tóm tắt.');
 }
 
 async function createPowerPoint(buffer, chosen, date, groups, titles) {
@@ -1044,19 +1047,28 @@ async function createPowerPoint(buffer, chosen, date, groups, titles) {
       }));
     pages.push({layout, slide, macro, company});
   }
-  const fontSize = fitNewsToSlides(pages);
+  const {fontSize, overflows} = fitNewsToSlides(pages);
   for (const {layout, slide, macro, company} of pages) {
     const headline = chosen.has('0-0') && chosen.has('0-1') ? titles[layout.lang]
       : preview[layout.lang].title;
     writeSlideShape(slide, 16, [[headline]], 1);
     writeSlideShape(slide, 17, [[layout.date]], 1);
-    writeSlideShape(slide, 13, [[layout.lang === 'vi' ? 'Thông tin vĩ mô và thị trường' : 'MACRO & MARKET UPDATE']], 1);
-    writeSlideShape(slide, 15, [[layout.lang === 'vi' ? 'Doanh nghiệp VN100' : 'VN100 CORPORATE UPDATES']], 1);
+    const sectionHeadings = layout.lang === 'vi'
+      ? [[13, 'Thông tin vĩ mô và thị trường'], [15, 'Doanh nghiệp VN100']]
+      : [[13, 'MACRO & MARKETS'], [15, 'VN100 COMPANIES']];
+    for (const [id, label] of sectionHeadings) {
+      writeSlideShape(slide, id, [[label]], 1);
+      if (layout.lang === 'en') {
+        const heading = slideShape(slide, id).getElementsByTagNameNS(textNS, 'bodyPr')[0];
+        heading.setAttribute('wrap', 'none');
+      }
+    }
     writeSlideShape(slide, layout.macro, macro, 3, fontSize);
     writeSlideShape(slide, 11, company, 2, fontSize);
     zip.file(layout.file, new XMLSerializer().serializeToString(slide));
   }
-  return zip.generateAsync({type:'uint8array', compression:'DEFLATE'});
+  const bytes = await zip.generateAsync({type:'uint8array', compression:'DEFLATE'});
+  return {bytes, overflows};
 }
 
 document.querySelector('#approve-all').addEventListener('click', () => {
@@ -1080,7 +1092,7 @@ exportButton.addEventListener('click', async () => {
   datePicker.disabled = true;
   exportStatus.textContent = 'Đang điền hai slide…';
   try {
-    const bytes = await createPowerPoint(await file.arrayBuffer(), chosen, date, groups, titles);
+    const {bytes, overflows} = await createPowerPoint(await file.arrayBuffer(), chosen, date, groups, titles);
     const blob = new Blob([bytes], {type:'application/vnd.openxmlformats-officedocument.presentationml.presentation'});
     const url = URL.createObjectURL(blob);
     const link = element('a');
@@ -1091,6 +1103,7 @@ exportButton.addEventListener('click', async () => {
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
     exportStatus.textContent = 'Đã xuất ' + chosen.size + ' tin sang hai slide Việt–Anh.';
+    if (overflows) exportStatus.textContent += ' Một số nội dung vượt khung. Bạn có thể mở file PowerPoint để chỉnh bố cục.';
   } catch (error) {
     exportStatus.textContent = 'Chưa xuất được PowerPoint. ' + error.message;
   } finally {
