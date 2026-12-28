@@ -1033,8 +1033,9 @@ async function createPowerPoint(buffer, chosen, date, groups, titles) {
   for (const layout of layouts) {
     const xml = await zip.file(layout.file)?.async('string');
     const slide = xml && parser.parseFromString(xml, 'application/xml');
-    const labels = slide && [...slide.getElementsByTagNameNS(textNS, 't')].map(t => t.textContent).join(' ');
-    if (!labels?.includes('www.pbsv.com.vn') || !labels.includes(layout.footer)) {
+    // PowerPoint may split one line into several runs, so compare without whitespace.
+    const labels = slide && [...slide.getElementsByTagNameNS(textNS, 't')].map(t => t.textContent).join('').replace(/\s+/gu, '');
+    if (!labels?.includes('www.pbsv.com.vn') || !labels.includes(layout.footer.replace(/\s+/gu, ''))) {
       throw new Error('Chọn file mẫu điểm tin PBSV đúng thứ tự Việt–Anh.');
     }
     const [macro, company] = groups.map((group, index) => group
